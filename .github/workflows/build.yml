@@ -85,9 +85,12 @@ jobs:
           png(192, 192, 'app/src/main/res/drawable-nodpi/icon.png')
           png(320, 180, 'app/src/main/res/drawable-nodpi/banner.png')
           EOF3
+          if [ -f icon.png ]; then cp icon.png app/src/main/res/drawable-nodpi/icon.png; fi
+          if [ -f banner.png ]; then cp banner.png app/src/main/res/drawable-nodpi/banner.png; fi
           cat > app/src/main/java/com/freedish/iptv/MainActivity.java <<'EOF2'
           package com.freedish.iptv;
           import android.app.Activity;
+          import android.content.SharedPreferences;
           import android.os.Bundle;
           import android.view.KeyEvent;
           import android.view.WindowManager;
@@ -95,8 +98,18 @@ jobs:
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
+          import android.widget.Toast;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.security.MessageDigest;
           public class MainActivity extends Activity {
+            static final String SITE = "https://hoapkaise-art.github.io/Tv/index.html";
             WebView w;
+            File local;
             long lastBack = 0;
             @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
@@ -114,8 +127,49 @@ jobs:
               w.setWebViewClient(new WebViewClient());
               w.setWebChromeClient(new WebChromeClient());
               w.setBackgroundColor(0xFF000000);
-              w.loadUrl("file:///android_asset/index.html");
+              local = new File(getFilesDir(), "index.html");
+              boolean ok = local.exists() && local.length() > 100000;
+              w.loadUrl(ok ? "file://" + local.getAbsolutePath() : "file:///android_asset/index.html");
               w.requestFocus();
+              new Thread(this::update).start();
+            }
+            static String md5(File f) throws Exception {
+              MessageDigest m = MessageDigest.getInstance("MD5");
+              try (InputStream in = new FileInputStream(f)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) m.update(buf, 0, n);
+              }
+              StringBuilder sb = new StringBuilder();
+              for (byte x : m.digest()) sb.append(String.format("%02x", x));
+              return sb.toString();
+            }
+            void update() {
+              File tmp = new File(getFilesDir(), "index.tmp");
+              try {
+                SharedPreferences p = getSharedPreferences("u", 0);
+                boolean had = local.exists() && local.length() > 100000;
+                HttpURLConnection c = (HttpURLConnection) new URL(SITE + "?t=" + System.currentTimeMillis()).openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(20000);
+                String et = p.getString("etag", null);
+                if (et != null && had) c.setRequestProperty("If-None-Match", et);
+                if (c.getResponseCode() != 200) return;
+                try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(tmp)) {
+                  byte[] buf = new byte[65536];
+                  int n;
+                  while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                String tag = c.getHeaderField("ETag");
+                if (tmp.length() < 100000) { tmp.delete(); return; }
+                if (had && md5(local).equals(md5(tmp))) { tmp.delete(); p.edit().putString("etag", tag).apply(); return; }
+                if (tmp.renameTo(local)) {
+                  p.edit().putString("etag", tag).apply();
+                  if (had) runOnUiThread(() -> Toast.makeText(this, "Imraj4u IPTV updated. Restart the app to see the new version.", Toast.LENGTH_LONG).show());
+                }
+              } catch (Exception e) {
+                tmp.delete();
+              }
             }
             void js(String key, int code) {
               w.evaluateJavascript("dispatchEvent(new KeyboardEvent('keydown',{key:'" + key + "',keyCode:" + code + ",bubbles:true}))", null);
