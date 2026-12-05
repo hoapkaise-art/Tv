@@ -89,11 +89,14 @@ jobs:
           if [ -f banner.png ]; then cp banner.png app/src/main/res/drawable-nodpi/banner.png; fi
           cat > app/src/main/java/com/freedish/iptv/MainActivity.java <<'EOF2'
           package com.freedish.iptv;
+          import android.annotation.TargetApi;
           import android.app.Activity;
           import android.content.SharedPreferences;
           import android.os.Bundle;
           import android.view.KeyEvent;
+          import android.view.ViewGroup;
           import android.view.WindowManager;
+          import android.webkit.RenderProcessGoneDetail;
           import android.webkit.WebChromeClient;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
@@ -108,12 +111,18 @@ jobs:
           import java.security.MessageDigest;
           public class MainActivity extends Activity {
             static final String SITE = "https://hoapkaise-art.github.io/Tv/index.html";
+            static int crashes = 0;
             WebView w;
+            SharedPreferences sp;
             File local;
             long lastBack = 0;
+            boolean dead = false;
             @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
               getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              sp = getSharedPreferences("u", 0);
+              if (sp.getBoolean("run", false)) sp.edit().putBoolean("lite", true).apply();
+              sp.edit().putBoolean("run", true).apply();
               w = new WebView(this);
               setContentView(w);
               WebSettings s = w.getSettings();
@@ -124,12 +133,26 @@ jobs:
               s.setAllowFileAccessFromFileURLs(true);
               s.setAllowUniversalAccessFromFileURLs(true);
               s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-              w.setWebViewClient(new WebViewClient());
+              w.setWebViewClient(new WebViewClient() {
+                @TargetApi(26)
+                @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail d) {
+                  sp.edit().putBoolean("lite", true).apply();
+                  crashes++;
+                  dead = true;
+                  try {
+                    ((ViewGroup) view.getParent()).removeView(view);
+                    view.destroy();
+                  } catch (Exception e) { }
+                  if (crashes <= 2) recreate(); else finish();
+                  return true;
+                }
+              });
               w.setWebChromeClient(new WebChromeClient());
               w.setBackgroundColor(0xFF000000);
               local = new File(getFilesDir(), "index.html");
               boolean ok = local.exists() && local.length() > 100000;
-              w.loadUrl(ok ? "file://" + local.getAbsolutePath() : "file:///android_asset/index.html");
+              String frag = sp.getBoolean("lite", false) ? "#lite" : "";
+              w.loadUrl((ok ? "file://" + local.getAbsolutePath() : "file:///android_asset/index.html") + frag);
               w.requestFocus();
               new Thread(this::update).start();
             }
@@ -147,12 +170,11 @@ jobs:
             void update() {
               File tmp = new File(getFilesDir(), "index.tmp");
               try {
-                SharedPreferences p = getSharedPreferences("u", 0);
                 boolean had = local.exists() && local.length() > 100000;
                 HttpURLConnection c = (HttpURLConnection) new URL(SITE + "?t=" + System.currentTimeMillis()).openConnection();
                 c.setConnectTimeout(8000);
                 c.setReadTimeout(20000);
-                String et = p.getString("etag", null);
+                String et = sp.getString("etag", null);
                 if (et != null && had) c.setRequestProperty("If-None-Match", et);
                 if (c.getResponseCode() != 200) return;
                 try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(tmp)) {
@@ -162,9 +184,9 @@ jobs:
                 }
                 String tag = c.getHeaderField("ETag");
                 if (tmp.length() < 100000) { tmp.delete(); return; }
-                if (had && md5(local).equals(md5(tmp))) { tmp.delete(); p.edit().putString("etag", tag).apply(); return; }
+                if (had && md5(local).equals(md5(tmp))) { tmp.delete(); sp.edit().putString("etag", tag).apply(); return; }
                 if (tmp.renameTo(local)) {
-                  p.edit().putString("etag", tag).apply();
+                  sp.edit().putString("etag", tag).apply();
                   if (had) runOnUiThread(() -> Toast.makeText(this, "Imraj4u IPTV updated. Restart the app to see the new version.", Toast.LENGTH_LONG).show());
                 }
               } catch (Exception e) {
@@ -172,6 +194,7 @@ jobs:
               }
             }
             void js(String key, int code) {
+              if (dead) return;
               w.evaluateJavascript("dispatchEvent(new KeyboardEvent('keydown',{key:'" + key + "',keyCode:" + code + ",bubbles:true}))", null);
             }
             @Override public boolean dispatchKeyEvent(KeyEvent e) {
@@ -195,8 +218,16 @@ jobs:
               }
               return super.dispatchKeyEvent(e);
             }
-            @Override protected void onPause() { super.onPause(); w.onPause(); }
-            @Override protected void onResume() { super.onResume(); w.onResume(); }
+            @Override protected void onPause() {
+              super.onPause();
+              sp.edit().putBoolean("run", false).apply();
+              if (!dead) w.onPause();
+            }
+            @Override protected void onResume() {
+              super.onResume();
+              sp.edit().putBoolean("run", true).apply();
+              if (!dead) w.onResume();
+            }
           }
           EOF2
       - name: Build APK
